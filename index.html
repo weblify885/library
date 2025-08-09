@@ -1,0 +1,837 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, collection, doc, getDocs, onSnapshot, setDoc, deleteDoc, runTransaction, getDoc, query, where } from 'firebase/firestore';
+import { ShoppingCart, X, Settings, Minus, Plus, Trash2, Search, Star, Maximize, Minimize, BookOpen, ArrowRight, CheckCircle } from 'lucide-react';
+
+// --- Firebase Configuration ---
+// IMPORTANT: Replace with your actual Firebase config
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+    apiKey: "YOUR_API_KEY",
+    authDomain: "YOUR_AUTH_DOMAIN",
+    projectId: "YOUR_PROJECT_ID",
+    storageBucket: "YOUR_STORAGE_BUCKET",
+    messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
+    appId: "YOUR_APP_ID"
+};
+
+// --- Firebase Initialization ---
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-ebook-app';
+
+// --- Sample Data ---
+const sampleBooks = [
+    {
+        id: '1',
+        title: 'The Midnight Library',
+        author: 'Matt Haig',
+        coverImage: 'https://placehold.co/300x450/1a202c/ffffff?text=The+Midnight+Library',
+        price: 14.99,
+        rating: 4.5,
+        category: 'Fiction',
+        description: 'Between life and death there is a library...',
+        sampleContent: "Nora Seed found herself in the Midnight Library. It was a place between life and death...",
+        fullContent: "This is the full content of The Midnight Library. Imagine pages and pages of captivating story here, unlocked after purchase.",
+        isFree: false,
+    },
+    {
+        id: '2',
+        title: 'Project Hail Mary',
+        author: 'Andy Weir',
+        coverImage: 'https://placehold.co/300x450/2d3748/ffffff?text=Project+Hail+Mary',
+        price: 18.50,
+        rating: 4.8,
+        category: 'Sci-Fi',
+        description: 'Ryland Grace is the sole survivor on a desperate mission...',
+        sampleContent: "The ship was quiet, a silent tomb hurtling through the void. Ryland Grace was alone, or so he thought...",
+        fullContent: "The complete interstellar journey of Ryland Grace, filled with science, friendship, and the fate of two worlds.",
+        isFree: false,
+    },
+    {
+        id: '3',
+        title: 'Atomic Habits',
+        author: 'James Clear',
+        coverImage: 'https://placehold.co/300x450/4a5568/ffffff?text=Atomic+Habits',
+        price: 12.00,
+        rating: 4.9,
+        category: 'Self-Help',
+        description: 'An easy and proven way to build good habits...',
+        sampleContent: "The key to long-term results is to never stop making improvements. It’s a hallmark of the atomic habit...",
+        fullContent: "Unlock the full framework for improving every day. James Clear's guide to mastering your habits.",
+        isFree: false,
+    },
+    {
+        id: '4',
+        title: 'The Great Gatsby',
+        author: 'F. Scott Fitzgerald',
+        coverImage: 'https://placehold.co/300x450/9b59b6/ffffff?text=The+Great+Gatsby',
+        price: 0,
+        rating: 4.6,
+        category: 'Classic',
+        description: 'A story of the fabulously wealthy Jay Gatsby and his love for the beautiful Daisy Buchanan.',
+        sampleContent: "In my younger and more vulnerable years my father gave me some advice that I’ve been turning over in my mind ever since...",
+        fullContent: "The full text of the classic novel, The Great Gatsby. A critique of the American Dream in the Roaring Twenties.",
+        isFree: true,
+    },
+    {
+        id: '5',
+        title: 'Pride and Prejudice',
+        author: 'Jane Austen',
+        coverImage: 'https://placehold.co/300x450/3498db/ffffff?text=Pride+and+Prejudice',
+        price: 0,
+        rating: 4.7,
+        category: 'Classic',
+        description: 'A romantic novel of manners written by Jane Austen in 1813.',
+        sampleContent: "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife...",
+        fullContent: "The complete story of Elizabeth Bennet and her tumultuous relationship with the proud Mr. Darcy.",
+        isFree: true,
+    },
+    {
+        id: '6',
+        title: 'Educated: A Memoir',
+        author: 'Tara Westover',
+        coverImage: 'https://placehold.co/300x450/2d3748/ffffff?text=Educated',
+        price: 13.50,
+        rating: 4.8,
+        category: 'Biography',
+        description: 'An unforgettable memoir about a young girl who, kept out of school, leaves her survivalist family...',
+        sampleContent: "I’m standing on the red railway car that sits abandoned next to the barn...",
+        fullContent: "Tara Westover's complete, inspiring journey from a survivalist childhood to the halls of Cambridge.",
+        isFree: false,
+    }
+];
+
+// --- Helper Functions & Hooks ---
+const useAuth = () => {
+    const [user, setUser] = useState(null);
+    const [isAuthReady, setIsAuthReady] = useState(false);
+
+    useEffect(() => {
+        const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+            if (currentUser) {
+                setUser(currentUser);
+            } else {
+                 try {
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                } catch (error) {
+                    console.error("Authentication Error:", error);
+                }
+            }
+            setIsAuthReady(true);
+        });
+        return () => unsubscribe();
+    }, []);
+
+    return { user, isAuthReady };
+};
+
+const useBooks = (isAuthReady) => {
+    const [books, setBooks] = useState([]);
+    const [loading, setLoading] = useState(true);
+
+    useEffect(() => {
+        if (!isAuthReady) {
+            return;
+        }
+
+        const fetchAndSetBooks = async () => {
+            setLoading(true);
+            try {
+                const booksCollectionRef = collection(db, 'artifacts', appId, 'public', 'data', 'books');
+                const querySnapshot = await getDocs(booksCollectionRef);
+                if (querySnapshot.empty) {
+                    console.log("No books found, populating with sample data...");
+                    for (const book of sampleBooks) {
+                        await setDoc(doc(booksCollectionRef, book.id), book);
+                    }
+                    setBooks(sampleBooks);
+                } else {
+                    const booksData = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setBooks(booksData);
+                }
+            } catch (error) {
+                console.error("Error fetching books:", error);
+                setBooks(sampleBooks); // Fallback to sample data on error
+            }
+            setLoading(false);
+        };
+
+        fetchAndSetBooks();
+    }, [isAuthReady]);
+
+    return { books, loading };
+};
+
+const useCart = (user) => {
+    const [cartItems, setCartItems] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const userId = user?.uid;
+
+    useEffect(() => {
+        if (!userId) {
+            setLoading(false);
+            return;
+        };
+
+        const cartCollectionRef = collection(db, 'artifacts', appId, 'users', userId, 'cart');
+        const unsubscribe = onSnapshot(cartCollectionRef, (snapshot) => {
+            const items = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+            setCartItems(items);
+            setLoading(false);
+        }, (error) => {
+            console.error("Error fetching cart:", error);
+            setLoading(false);
+        });
+
+        return () => unsubscribe();
+    }, [userId]);
+    
+    const addToCart = async (book) => {
+        if (!userId || book.isFree) return;
+        const cartItemRef = doc(db, 'artifacts', appId, 'users', userId, 'cart', book.id);
+        try {
+            await runTransaction(db, async (transaction) => {
+                const docSnap = await transaction.get(cartItemRef);
+                if (!docSnap.exists()) {
+                    transaction.set(cartItemRef, { ...book, quantity: 1 });
+                } else {
+                    const newQuantity = docSnap.data().quantity + 1;
+                    transaction.update(cartItemRef, { quantity: newQuantity });
+                }
+            });
+        } catch (e) {
+            console.error("Transaction failed: ", e);
+        }
+    };
+
+    const updateQuantity = async (bookId, quantity) => {
+        if (!userId) return;
+        const cartItemRef = doc(db, 'artifacts', appId, 'users', userId, 'cart', bookId);
+        if (quantity > 0) {
+            await setDoc(cartItemRef, { quantity }, { merge: true });
+        } else {
+            await deleteDoc(cartItemRef);
+        }
+    };
+    
+    const clearCart = async () => {
+        if(!userId) return;
+        const cartCollectionRef = collection(db, 'artifacts', appId, 'users', userId, 'cart');
+        const querySnapshot = await getDocs(cartCollectionRef);
+        const deletePromises = querySnapshot.docs.map(doc => deleteDoc(doc.ref));
+        await Promise.all(deletePromises);
+    };
+
+    return { cartItems, addToCart, updateQuantity, loading, clearCart };
+};
+
+const usePurchasedBooks = (user) => {
+    const [purchasedBooks, setPurchasedBooks] = useState([]);
+    const userId = user?.uid;
+
+    useEffect(() => {
+        if (!userId) return;
+        const purchasedRef = collection(db, 'artifacts', appId, 'users', userId, 'purchased');
+        const unsubscribe = onSnapshot(purchasedRef, (snapshot) => {
+            const bookIds = snapshot.docs.map(doc => doc.id);
+            setPurchasedBooks(bookIds);
+        });
+        return () => unsubscribe();
+    }, [userId]);
+
+    const addPurchase = async (bookId) => {
+        if (!userId) return;
+        const purchaseRef = doc(db, 'artifacts', appId, 'users', userId, 'purchased', bookId);
+        await setDoc(purchaseRef, { purchasedAt: new Date() });
+    };
+    
+    return { purchasedBooks, addPurchase };
+};
+
+// --- UI Components ---
+
+const Header = ({ onCartClick, cartItemCount, onNavigate }) => {
+    return (
+        <header className="bg-white/80 backdrop-blur-lg shadow-sm sticky top-0 z-40">
+            <nav className="container mx-auto px-4 sm:px-6 lg:px-8">
+                <div className="flex items-center justify-between h-16">
+                    <button onClick={() => onNavigate('home')} className="flex items-center space-x-2">
+                        <BookOpen className="h-8 w-8 text-indigo-600" />
+                        <span className="text-2xl font-bold text-gray-800">BookHaven</span>
+                    </button>
+                    <div className="hidden md:block">
+                        <div className="ml-10 flex items-baseline space-x-4">
+                            <button onClick={() => onNavigate('home')} className="text-gray-600 hover:bg-gray-200 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium">Home</button>
+                            <button onClick={() => onNavigate('about')} className="text-gray-600 hover:bg-gray-200 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium">About</button>
+                            <button onClick={() => onNavigate('blog')} className="text-gray-600 hover:bg-gray-200 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium">Blog</button>
+                            <button onClick={() => onNavigate('pricing')} className="text-gray-600 hover:bg-gray-200 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium">Pricing</button>
+                        </div>
+                    </div>
+                    <div className="flex items-center">
+                        <button onClick={onCartClick} className="relative p-2 rounded-full text-gray-500 hover:text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500">
+                            <ShoppingCart className="h-6 w-6" />
+                            {cartItemCount > 0 && (
+                                <span className="absolute top-0 right-0 block h-5 w-5 transform -translate-y-1/2 translate-x-1/2 rounded-full text-center text-xs font-bold text-white bg-red-500">
+                                    {cartItemCount}
+                                </span>
+                            )}
+                        </button>
+                    </div>
+                </div>
+            </nav>
+        </header>
+    );
+};
+
+const BookCard = ({ book, onReadClick, onAddToCart }) => {
+    return (
+        <div className="group relative flex flex-col bg-white border shadow-sm rounded-xl overflow-hidden hover:shadow-lg transition-all duration-300">
+            {book.isFree && <div className="absolute top-2 right-2 bg-green-500 text-white text-xs font-bold px-2 py-1 rounded-full z-10">FREE</div>}
+            <div className="relative pt-[150%] overflow-hidden">
+                <img className="w-full h-full absolute top-0 start-0 object-cover group-hover:scale-105 transition-transform duration-500 ease-in-out" src={book.coverImage} alt={book.title} />
+            </div>
+            <div className="p-4 md:p-5 flex flex-col flex-grow">
+                <h3 className="text-lg font-bold text-gray-800 flex-grow">{book.title}</h3>
+                <p className="mt-1 text-gray-500">{book.author}</p>
+                <div className="flex items-center justify-between mt-4">
+                     <p className={`text-lg font-semibold ${book.isFree ? 'text-green-600' : 'text-gray-900'}`}>
+                        {book.isFree ? 'Free' : `$${book.price.toFixed(2)}`}
+                    </p>
+                    <div className="flex items-center gap-1 text-yellow-500">
+                        <Star size={16} fill="currentColor"/>
+                        <span>{book.rating}</span>
+                    </div>
+                </div>
+            </div>
+            <div className="absolute inset-0 bg-black bg-opacity-60 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-300 p-4 space-y-2">
+                {book.isFree ? (
+                    <button onClick={() => onReadClick(book, false)} className="w-full bg-indigo-600 text-white py-2 px-4 rounded-lg font-semibold hover:bg-indigo-700 transition-colors">Read Now</button>
+                ) : (
+                    <>
+                        <button onClick={() => onReadClick(book, true)} className="w-full bg-indigo-600 text-white py-2 px-4 rounded-lg font-semibold hover:bg-indigo-700 transition-colors">Read Sample</button>
+                        <button onClick={() => onAddToCart(book)} className="w-full bg-white text-indigo-600 py-2 px-4 rounded-lg font-semibold hover:bg-gray-200 transition-colors">Add to Cart</button>
+                    </>
+                )}
+            </div>
+        </div>
+    );
+};
+
+const EbookReader = ({ book, isSample, onClose, purchased }) => {
+    const readerRef = useRef(null);
+    const [theme, setTheme] = useState('light');
+    const [fontSize, setFontSize] = useState(16);
+    const [showSettings, setShowSettings] = useState(false);
+    const [isFullscreen, setIsFullscreen] = useState(false);
+
+    const handleFullscreenChange = () => {
+        setIsFullscreen(!!document.fullscreenElement);
+    };
+
+    useEffect(() => {
+        document.addEventListener('fullscreenchange', handleFullscreenChange);
+        return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    }, []);
+
+    const toggleFullscreen = async () => {
+        try {
+            if (!document.fullscreenElement) {
+                if (readerRef.current) {
+                    await readerRef.current.requestFullscreen();
+                }
+            } else {
+                if (document.exitFullscreen) {
+                    await document.exitFullscreen();
+                }
+            }
+        } catch (err) {
+            console.warn("Fullscreen request failed. This may be due to browser security policies.", err);
+        }
+    };
+
+    const themes = {
+        light: 'bg-white text-gray-800',
+        dark: 'bg-gray-900 text-gray-200',
+        sepia: 'bg-yellow-50 text-gray-800',
+    };
+
+    const content = isSample ? book.sampleContent : (purchased || book.isFree ? book.fullContent : "Please purchase this book to read the full content.");
+    const readerTitle = `${book.title} ${isSample ? '(Sample)' : ''}`;
+
+    return (
+        <div ref={readerRef} className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${isFullscreen ? themes[theme] : 'bg-black bg-opacity-50'}`} onClick={!isFullscreen ? onClose : undefined}>
+            <div className={`w-full max-w-4xl h-[90vh] flex flex-col rounded-lg shadow-2xl overflow-hidden ${themes[theme]}`} onClick={(e) => e.stopPropagation()}>
+                <header className="flex items-center justify-between p-4 border-b" style={{ borderColor: theme === 'dark' ? '#4a5568' : '#e2e8f0' }}>
+                    <h2 className="text-xl font-bold truncate pr-4">{readerTitle}</h2>
+                    <div className="flex items-center space-x-2">
+                        <button onClick={toggleFullscreen} className="p-2 rounded-full hover:bg-gray-500/20">
+                            {isFullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
+                        </button>
+                        <div className="relative">
+                            <button onClick={() => setShowSettings(!showSettings)} className="p-2 rounded-full hover:bg-gray-500/20"><Settings size={20} /></button>
+                            {showSettings && (
+                                <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-gray-800 rounded-md shadow-lg p-4 z-10 border dark:border-gray-700">
+                                    <p className="font-semibold mb-2 text-sm text-gray-700 dark:text-gray-300">Theme</p>
+                                    <div className="flex justify-between mb-4">
+                                        <button onClick={() => setTheme('light')} className="w-8 h-8 rounded-full bg-white border"></button>
+                                        <button onClick={() => setTheme('sepia')} className="w-8 h-8 rounded-full bg-yellow-50 border"></button>
+                                        <button onClick={() => setTheme('dark')} className="w-8 h-8 rounded-full bg-gray-900 border"></button>
+                                    </div>
+                                    <p className="font-semibold mb-2 text-sm text-gray-700 dark:text-gray-300">Font Size</p>
+                                    <div className="flex items-center justify-between">
+                                        <button onClick={() => setFontSize(s => Math.max(12, s - 2))} className="p-1 rounded-full hover:bg-gray-200 dark:hover:bg-gray-700"><Minus size={16}/></button>
+                                        <span className="text-sm">{fontSize}px</span>
+                                        <button onClick={() => setFontSize(s => Math.min(32, s + 2))} className="p-1 rounded-full hover:bg-gray-200 dark:hover:bg-gray-700"><Plus size={16}/></button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                        <button onClick={onClose} className="p-2 rounded-full hover:bg-gray-500/20"><X size={20} /></button>
+                    </div>
+                </header>
+                <main className="flex-grow overflow-y-auto p-8 md:p-12">
+                    <div style={{ fontSize: `${fontSize}px`, lineHeight: 1.8 }} className="prose max-w-none dark:prose-invert">
+                        <p>{content}</p>
+                    </div>
+                </main>
+            </div>
+        </div>
+    );
+};
+
+const CartSidebar = ({ isOpen, onClose, cartItems, onUpdateQuantity, onCheckout, onClearCart }) => {
+    const subtotal = cartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+
+    return (
+        <div className={`fixed top-0 right-0 h-full w-full max-w-md bg-white shadow-2xl transform transition-transform duration-300 ease-in-out z-50 ${isOpen ? 'translate-x-0' : 'translate-x-full'}`}>
+            <div className="flex flex-col h-full">
+                <header className="flex items-center justify-between p-4 border-b">
+                    <h2 className="text-2xl font-bold text-gray-800">Your Cart</h2>
+                    <button onClick={onClose} className="p-2 rounded-full text-gray-500 hover:bg-gray-200"><X size={24} /></button>
+                </header>
+                
+                {cartItems.length === 0 ? (
+                    <div className="flex-grow flex flex-col items-center justify-center text-center p-4">
+                        <ShoppingCart size={64} className="text-gray-300 mb-4" />
+                        <h3 className="text-xl font-semibold text-gray-700">Your cart is empty</h3>
+                        <p className="text-gray-500 mt-2">Looks like you haven't added anything to your cart yet.</p>
+                        <button onClick={onClose} className="mt-6 bg-indigo-600 text-white py-2 px-6 rounded-lg font-semibold hover:bg-indigo-700 transition">Start Shopping</button>
+                    </div>
+                ) : (
+                    <div className="flex-grow overflow-y-auto p-4 space-y-4">
+                        {cartItems.map(item => (
+                            <div key={item.id} className="flex items-start space-x-4">
+                                <img src={item.coverImage} alt={item.title} className="w-20 h-28 object-cover rounded-md flex-shrink-0" />
+                                <div className="flex-grow">
+                                    <h4 className="font-semibold text-gray-800">{item.title}</h4>
+                                    <p className="text-sm text-gray-500">{item.author}</p>
+                                    <p className="text-md font-bold text-indigo-600 mt-1">${item.price.toFixed(2)}</p>
+                                    <div className="flex items-center justify-between mt-2">
+                                        <div className="flex items-center border rounded-md">
+                                            <button onClick={() => onUpdateQuantity(item.id, item.quantity - 1)} className="p-1 text-gray-600 hover:bg-gray-100 rounded-l-md"><Minus size={16} /></button>
+                                            <span className="px-3 text-sm font-medium">{item.quantity}</span>
+                                            <button onClick={() => onUpdateQuantity(item.id, item.quantity + 1)} className="p-1 text-gray-600 hover:bg-gray-100 rounded-r-md"><Plus size={16} /></button>
+                                        </div>
+                                        <button onClick={() => onUpdateQuantity(item.id, 0)} className="text-red-500 hover:text-red-700"><Trash2 size={18} /></button>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+                
+                {cartItems.length > 0 && (
+                    <footer className="p-4 border-t bg-gray-50">
+                        <div className="flex justify-between items-center mb-4">
+                            <span className="text-lg font-medium text-gray-700">Subtotal</span>
+                            <span className="text-2xl font-bold text-gray-900">${subtotal.toFixed(2)}</span>
+                        </div>
+                        <button onClick={onCheckout} className="w-full bg-indigo-600 text-white py-3 rounded-lg font-semibold hover:bg-indigo-700 transition-colors text-lg">
+                            Proceed to Checkout
+                        </button>
+                        <button onClick={onClearCart} className="w-full mt-2 text-sm text-gray-500 hover:text-red-600">Clear Cart</button>
+                    </footer>
+                )}
+            </div>
+        </div>
+    );
+};
+
+const CheckoutModal = ({ onConfirm, onCancel, cartItems }) => {
+    const subtotal = cartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const totalItems = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+
+    return (
+        <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-lg p-6 animate-fade-in-up">
+                <h2 className="text-2xl font-bold text-gray-800 mb-4">Confirm Purchase</h2>
+                <p className="text-gray-600 mb-6">You are about to purchase {totalItems} item(s) for a total of <span className="font-bold">${subtotal.toFixed(2)}</span>. This is a simulation.</p>
+                <div className="space-y-3 max-h-60 overflow-y-auto border-t border-b py-3 mb-6">
+                    {cartItems.map(item => (
+                        <div key={item.id} className="flex justify-between items-center text-sm">
+                            <span className="text-gray-700">{item.title} (x{item.quantity})</span>
+                            <span className="font-medium text-gray-800">${(item.price * item.quantity).toFixed(2)}</span>
+                        </div>
+                    ))}
+                </div>
+                <div className="flex justify-end space-x-4">
+                    <button onClick={onCancel} className="px-6 py-2 rounded-lg text-gray-700 bg-gray-200 hover:bg-gray-300 font-semibold transition">Cancel</button>
+                    <button onClick={onConfirm} className="px-6 py-2 rounded-lg text-white bg-indigo-600 hover:bg-indigo-700 font-semibold transition">Confirm Purchase</button>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const SuccessModal = ({ onClose }) => (
+    <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex items-center justify-center p-4">
+        <div className="bg-white rounded-lg shadow-xl w-full max-w-md p-8 text-center animate-fade-in-up">
+            <div className="mx-auto flex items-center justify-center h-16 w-16 rounded-full bg-green-100 mb-4">
+                <svg className="h-10 w-10 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
+                </svg>
+            </div>
+            <h2 className="text-2xl font-bold text-gray-800 mb-2">Purchase Successful!</h2>
+            <p className="text-gray-600 mb-6">Your new books are now available in your library. Happy reading!</p>
+            <button onClick={onClose} className="px-8 py-2 rounded-lg text-white bg-indigo-600 hover:bg-indigo-700 font-semibold transition">Continue Shopping</button>
+        </div>
+    </div>
+);
+
+// --- New Page Components ---
+const AboutPage = () => {
+    return (
+        <div className="animate-fade-in-up">
+            <div className="bg-white">
+                <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-16 text-center">
+                    <h1 className="text-4xl md:text-6xl font-extrabold text-gray-800 tracking-tight">We Believe in the Power of Stories.</h1>
+                    <p className="mt-4 max-w-3xl mx-auto text-lg text-gray-600">
+                        BookHaven was founded on a simple principle: to make digital reading accessible, enjoyable, and beautiful for everyone, everywhere.
+                    </p>
+                </div>
+            </div>
+
+            <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-16">
+                <div className="grid md:grid-cols-2 gap-12 items-center">
+                    <div>
+                        <h2 className="text-3xl font-bold text-gray-800 mb-4">Our Mission</h2>
+                        <p className="text-gray-600 mb-4">
+                            Our mission is to connect readers with the books they'll love. We aim to build a vibrant community for authors and readers alike, fostering a space where literary adventures can be discovered and shared. We champion both established voices and emerging authors, ensuring a diverse and rich library for our users.
+                        </p>
+                        <h2 className="text-3xl font-bold text-gray-800 mt-8 mb-4">Our Story</h2>
+                        <p className="text-gray-600">
+                            Founded in 2023 by a small group of avid readers and tech enthusiasts, BookHaven started as a passion project. We were tired of clunky interfaces and limited selections in the ebook world. We envisioned a platform that was not only a marketplace but an experience—a true haven for book lovers. From a humble beginning, we've grown into a beloved platform for thousands of readers worldwide.
+                        </p>
+                    </div>
+                    <div className="rounded-lg overflow-hidden">
+                        <img src="https://placehold.co/600x400/3498db/ffffff?text=Our+Library" alt="A cozy library" className="w-full h-full object-cover" />
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const BlogPage = () => {
+    const blogPosts = [
+        { id: 1, title: "The Art of the 'Just One More Chapter'", author: 'Jane Doe', date: 'August 5, 2025', image: 'https://placehold.co/600x400/9b59b6/ffffff?text=Reading+Late', excerpt: "We've all been there. The clock says 2 AM, but the story is just too good. We explore the psychology behind binge-reading and why we love it." },
+        { id: 2, title: 'Top 5 Sci-Fi Worlds We Wish Were Real', author: 'John Smith', date: 'July 28, 2025', image: 'https://placehold.co/600x400/3498db/ffffff?text=Sci-Fi+Worlds', excerpt: 'From the desert planet of Arrakis to the sprawling galactic empires of Asimov, we count down the most immersive worlds in science fiction history.' },
+        { id: 3, title: 'How Reading Improves Your Mind', author: 'Dr. Emily Carter', date: 'July 15, 2025', image: 'https://placehold.co/600x400/1abc9c/ffffff?text=Healthy+Mind', excerpt: 'Beyond entertainment, reading has proven cognitive benefits. Discover how picking up a book can enhance memory, reduce stress, and boost intelligence.' }
+    ];
+
+    return (
+        <div className="animate-fade-in-up container mx-auto px-4 sm:px-6 lg:px-8 py-16">
+            <div className="text-center mb-12">
+                <h1 className="text-4xl md:text-5xl font-extrabold text-gray-800">The BookHaven Blog</h1>
+                <p className="mt-4 max-w-2xl mx-auto text-lg text-gray-600">Insights, recommendations, and stories for the modern reader.</p>
+            </div>
+            <div className="grid md:grid-cols-3 gap-8">
+                {blogPosts.map(post => (
+                    <div key={post.id} className="bg-white rounded-xl shadow-md overflow-hidden hover:shadow-xl transition-shadow duration-300">
+                        <img className="h-48 w-full object-cover" src={post.image} alt={post.title} />
+                        <div className="p-6">
+                            <h2 className="text-2xl font-bold text-gray-900 mb-2">{post.title}</h2>
+                            <p className="text-sm text-gray-500 mb-4">By {post.author} on {post.date}</p>
+                            <p className="text-gray-700">{post.excerpt}</p>
+                            <a href="#" className="inline-flex items-center mt-4 font-semibold text-indigo-600 hover:text-indigo-800">
+                                Read More <ArrowRight className="ml-2 w-4 h-4" />
+                            </a>
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+};
+
+const PricingPage = () => {
+    return (
+        <div className="animate-fade-in-up container mx-auto px-4 sm:px-6 lg:px-8 py-16">
+            <div className="text-center mb-12">
+                <h1 className="text-4xl md:text-5xl font-extrabold text-gray-800">Simple, Transparent Pricing</h1>
+                <p className="mt-4 max-w-2xl mx-auto text-lg text-gray-600">No subscriptions, no hidden fees. Just the books you want, when you want them.</p>
+            </div>
+            <div className="grid md:grid-cols-2 gap-8 max-w-4xl mx-auto">
+                <div className="bg-white rounded-xl shadow-lg p-8 border border-gray-200">
+                    <h2 className="text-2xl font-bold text-gray-900">Pay-Per-Book</h2>
+                    <p className="text-3xl font-bold my-4">Buy What You Love</p>
+                    <p className="text-gray-600 mb-6">Our primary model is simple. You see a book you like, you buy it. It's yours to keep and read forever in our beautiful e-reader.</p>
+                    <ul className="space-y-3">
+                        <li className="flex items-center"><CheckCircle className="w-5 h-5 text-green-500 mr-3" /><span>Own your books forever.</span></li>
+                        <li className="flex items-center"><CheckCircle className="w-5 h-5 text-green-500 mr-3" /><span>Access on any device.</span></li>
+                        <li className="flex items-center"><CheckCircle className="w-5 h-5 text-green-500 mr-3" /><span>Read free samples before you buy.</span></li>
+                    </ul>
+                </div>
+                 <div className="bg-gray-800 text-white rounded-xl shadow-lg p-8">
+                    <h2 className="text-2xl font-bold">BookHaven Plus</h2>
+                    <p className="text-3xl font-bold my-4">Coming Soon!</p>
+                    <p className="text-gray-300 mb-6">For our most avid readers, we're crafting an optional subscription service for unlimited access to a curated selection of our library.</p>
+                    <ul className="space-y-3">
+                        <li className="flex items-center"><CheckCircle className="w-5 h-5 text-indigo-400 mr-3" /><span>Unlimited reading from the Plus catalog.</span></li>
+                        <li className="flex items-center"><CheckCircle className="w-5 h-5 text-indigo-400 mr-3" /><span>Exclusive early access to new titles.</span></li>
+                        <li className="flex items-center"><CheckCircle className="w-5 h-5 text-indigo-400 mr-3" /><span>Special member discounts on all other books.</span></li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const Footer = () => {
+    return (
+        <footer className="bg-white mt-16 border-t">
+            <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
+                 <div className="text-center">
+                    <p className="text-base text-gray-500">&copy; 2025 BookHaven. All rights reserved.</p>
+                </div>
+            </div>
+        </footer>
+    );
+};
+
+// --- Main App Component ---
+export default function App() {
+    const { user, isAuthReady } = useAuth();
+    const { books, loading: booksLoading } = useBooks(isAuthReady);
+    const { cartItems, addToCart, updateQuantity, clearCart } = useCart(user);
+    const { purchasedBooks, addPurchase } = usePurchasedBooks(user);
+
+    const [currentView, setCurrentView] = useState('home');
+    const [selectedBook, setSelectedBook] = useState(null);
+    const [isReaderSample, setIsReaderSample] = useState(false);
+    const [isCartOpen, setIsCartOpen] = useState(false);
+    const [isCheckoutVisible, setIsCheckoutVisible] = useState(false);
+    const [isSuccessVisible, setIsSuccessVisible] = useState(false);
+    
+    const [searchTerm, setSearchTerm] = useState('');
+    const [selectedCategory, setSelectedCategory] = useState('All');
+
+    const handleNavigate = (view) => setCurrentView(view);
+
+    const handleReadClick = (book, isSample) => {
+        const isPurchased = purchasedBooks.includes(book.id);
+
+        if(book.isFree) {
+            setSelectedBook(book);
+            setIsReaderSample(false); // Always full content for free books
+            return;
+        }
+
+        if (!isSample && !isPurchased) {
+            setIsCartOpen(true);
+            return;
+        }
+        setSelectedBook(book);
+        setIsReaderSample(isSample);
+    };
+
+    const handleAddToCart = (book) => {
+        if(book.isFree) return;
+        addToCart(book);
+    };
+
+    const handleCheckout = () => {
+        setIsCartOpen(false);
+        setIsCheckoutVisible(true);
+    };
+
+    const handleConfirmPurchase = async () => {
+        for (const item of cartItems) {
+            await addPurchase(item.id);
+        }
+        await clearCart();
+        setIsCheckoutVisible(false);
+        setIsSuccessVisible(true);
+    };
+    
+    const handleSuccessClose = () => {
+        setIsSuccessVisible(false);
+    };
+
+    const allBooks = books.filter(book => {
+        const matchesSearch = book.title.toLowerCase().includes(searchTerm.toLowerCase()) || book.author.toLowerCase().includes(searchTerm.toLowerCase());
+        const matchesCategory = selectedCategory === 'All' || book.category === selectedCategory;
+        return matchesSearch && matchesCategory;
+    });
+
+    const freeBooks = allBooks.filter(b => b.isFree);
+    const paidBooks = allBooks.filter(b => !b.isFree);
+    
+    const categories = ['All', ...new Set(books.map(b => b.category))];
+
+    if (!isAuthReady || booksLoading) {
+        return (
+            <div className="flex items-center justify-center min-h-screen bg-gray-100">
+                <div className="text-center">
+                    <BookOpen className="h-16 w-16 text-indigo-500 animate-bounce" />
+                    <p className="text-xl font-semibold text-gray-700 mt-4">Loading your library...</p>
+                </div>
+            </div>
+        );
+    }
+    
+    return (
+        <div className="bg-gray-50 min-h-screen font-sans">
+            <Header onCartClick={() => setIsCartOpen(true)} cartItemCount={cartItems.length} onNavigate={handleNavigate}/>
+
+            {currentView === 'home' && (
+                <main className="container mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fade-in-up">
+                    <section className="text-center py-12 md:py-20 bg-white rounded-2xl shadow-sm mb-12">
+                        <h1 className="text-4xl md:text-6xl font-extrabold text-gray-800 tracking-tight">
+                            Discover Your Next Favorite Book
+                        </h1>
+                        <p className="mt-4 max-w-2xl mx-auto text-lg text-gray-600">
+                            Explore thousands of titles, from bestsellers to hidden gems. Your literary adventure starts here.
+                        </p>
+                    </section>
+
+                    <div className="mb-8 p-6 bg-white rounded-2xl shadow-sm">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-center">
+                            <div className="md:col-span-1">
+                                <h2 className="text-3xl font-bold text-gray-800">Filter & Search</h2>
+                            </div>
+                            <div className="relative md:col-span-2">
+                                <input
+                                    type="text"
+                                    placeholder="Search by title or author..."
+                                    value={searchTerm}
+                                    onChange={(e) => setSearchTerm(e.target.value)}
+                                    className="w-full pl-12 pr-4 py-3 border border-gray-300 rounded-full focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition"
+                                />
+                                <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
+                            </div>
+                        </div>
+                         <div className="mt-4 flex flex-wrap gap-2">
+                            {categories.map(cat => (
+                                <button
+                                    key={cat}
+                                    onClick={() => setSelectedCategory(cat)}
+                                    className={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${selectedCategory === cat ? 'bg-indigo-600 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                                >
+                                    {cat}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                    
+                    {freeBooks.length > 0 && (
+                        <section id="free-books" className="mb-12">
+                             <h2 className="text-3xl font-bold text-gray-800 mb-6">Free to Read</h2>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6">
+                                {freeBooks.map(book => (
+                                    <BookCard 
+                                        key={book.id} 
+                                        book={book} 
+                                        onReadClick={handleReadClick} 
+                                        onAddToCart={handleAddToCart}
+                                    />
+                                ))}
+                            </div>
+                        </section>
+                    )}
+
+                    <section id="books">
+                        <h2 className="text-3xl font-bold text-gray-800 mb-6">Our Collection</h2>
+                        {paidBooks.length > 0 ? (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6">
+                                {paidBooks.map(book => (
+                                    <BookCard 
+                                        key={book.id} 
+                                        book={book} 
+                                        onReadClick={handleReadClick} 
+                                        onAddToCart={handleAddToCart}
+                                    />
+                                ))}
+                            </div>
+                        ) : (
+                             <div className="text-center py-16 bg-white rounded-2xl shadow-sm">
+                                <p className="text-xl text-gray-600">No books found matching your criteria.</p>
+                            </div>
+                        )}
+                    </section>
+                </main>
+            )}
+
+            {currentView === 'about' && <AboutPage />}
+            {currentView === 'blog' && <BlogPage />}
+            {currentView === 'pricing' && <PricingPage />}
+
+            <Footer />
+
+            {selectedBook && (
+                <EbookReader 
+                    book={selectedBook} 
+                    isSample={isReaderSample} 
+                    onClose={() => setSelectedBook(null)}
+                    purchased={purchasedBooks.includes(selectedBook.id)}
+                />
+            )}
+            
+            <CartSidebar 
+                isOpen={isCartOpen}
+                onClose={() => setIsCartOpen(false)}
+                cartItems={cartItems}
+                onUpdateQuantity={updateQuantity}
+                onCheckout={handleCheckout}
+                onClearCart={clearCart}
+            />
+            
+            {isCheckoutVisible && (
+                <CheckoutModal 
+                    onCancel={() => setIsCheckoutVisible(false)}
+                    onConfirm={handleConfirmPurchase}
+                    cartItems={cartItems}
+                />
+            )}
+            
+            {isSuccessVisible && (
+                <SuccessModal onClose={handleSuccessClose} />
+            )}
+        </div>
+    );
+}
+
+// Add some basic CSS for animations
+const style = document.createElement('style');
+style.textContent = `
+    @keyframes fade-in-up {
+        from {
+            opacity: 0;
+            transform: translateY(20px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+    .animate-fade-in-up {
+        animation: fade-in-up 0.4s ease-out forwards;
+    }
+`;
+document.head.appendChild(style);
